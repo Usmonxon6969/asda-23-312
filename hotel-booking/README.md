@@ -1,64 +1,64 @@
-# P06 · Hotel booking as a modular monolith (Python)
+# P07 · Hotel booking: an HTTP API with PostgreSQL (Python)
 
-Extract the ZIP and open a terminal in the extracted folder. The project is the finished P06
-app: the P04 code sorted into four modules (rooms, reservations, payments, notifications),
-each with a public contract and internal code, and three architecture checks that keep the
-borders between them.
+Extract the ZIP and open a terminal in the extracted folder. The project is the finished P07
+app: the P06 modules behind an HTTP API on http://localhost:5080, with the reservations in
+PostgreSQL. docs/openapi.yaml is the contract; docs/api-check.md has the seven requests and
+their answers.
 
-Install once (internet needed the first time):
+Start Docker Desktop first. Then, once (internet needed the first time):
 
 ```text
 python -m venv .venv
 .venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
-python -m pip install import-linter
+python -m pip install -r requirements.txt
 ```
 
-Run the checks, the demo and the race:
+Start PostgreSQL, run the checks, the demo and the race, then start the API:
 
 ```text
+docker compose up -d
 python -m unittest -v
 lint-imports
-python main.py
+python main.py --demo
 python main.py --race
+python main.py            # the API on http://localhost:5080
 ```
 
 The checks print:
 
 ```text
 python -m unittest
-Ran 8 tests
+Ran 12 tests
 OK
 
 lint-imports
-Reservations uses only the public contracts of other modules KEPT
-Rooms does not depend on any other module KEPT
-Payments and Notifications do not depend on Reservations KEPT
-
 Contracts: 3 kept, 0 broken.
 ```
 
-The demo prints exactly the same lines as P04:
+With the API running, the seven requests of docs/api-check.md answer (status, then body):
 
 ```text
-Free rooms 12-14 Nov: R7, R8
-Maya books R7 12-14 Nov: Accepted R101
-Omar books R7 13-15 Nov: Unavailable
-Nora books R7 14-16 Nov: Accepted R102
-Omar books R8 15-15 Nov: InvalidDates
-Free rooms 12-14 Nov: R8
-Maya cancels R101: True
-Free rooms 12-14 Nov: R7, R8
-Confirmation emails sent: 2
+GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14
+200 {"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R7","type":"Standard"},{"number":"R8","type":"Deluxe"}],"next":null}
+
+POST /reservations   {"guestName":"Maya","guestEmail":"maya@example.com","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14"}
+201 {"id":"R101","status":"Confirmed","notificationFailed":false}
+
+POST /reservations   {"guestName":"Omar","guestEmail":"omar@example.com","room":"R7","checkIn":"2026-11-13","checkOut":"2026-11-15"}
+409 {"title":"Unavailable","status":409,"detail":"The room is booked for at least one night of this stay."}
+
+POST /reservations   {"guestName":"Omar","guestEmail":"omar@example.com","room":"R8","checkIn":"2026-11-15","checkOut":"2026-11-15"}
+400 {"title":"InvalidDates","status":400,"detail":"checkOut must be after checkIn."}
+
+GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14
+200 {"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R8","type":"Deluxe"}],"next":null}
+
+DELETE /reservations/R101
+204
+
+DELETE /reservations/R101
+404 {"title":"NotFound","status":404,"detail":"There is no confirmed reservation R101."}
 ```
 
-The race demo still double-books R7: moving code into modules does not change what it does (P09 fixes it):
-
-```text
-Maya and Omar both book R7 for 12-14 Nov at the same moment...
-Maya: Accepted R101
-Omar: Accepted R102
-Confirmed reservations for R7 on 12-14 Nov: 2
-Double booking! Both requests checked before either one saved.
-```
-
-docs/adr-001-modular-monolith.md records why the app is one program with four modules.
+If port 5432 is already taken on your laptop, change "5432:5432" in docker-compose.yml to
+"15432:5432" and set HOTEL_DB_PORT=15432 before starting the app.
