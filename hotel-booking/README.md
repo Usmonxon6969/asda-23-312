@@ -1,10 +1,11 @@
-# P11 · Hotel booking: a booking that is safe to retry (Python)
+# P12 · Hotel booking: a read replica, and a guest who always sees her own booking (Python)
 
-Extract the ZIP and open a terminal in the extracted folder. The project is the finished P11 app:
-the P10 app with `POST /reservations` made safe to retry. A client sends an `Idempotency-Key`
-header; the server claims the key in the same transaction as the booking, answers a repeat with the
-booking it already made, and answers the same key on a different request with 422.
-`docs/adr-005-idempotent-booking.md` records the decision, what it costs and what it does not cover.
+Extract the ZIP and open a terminal in the extracted folder. The project is the finished P12 app:
+the P11 app with a second PostgreSQL - a streaming replica - in docker-compose.yml. Reads that may
+be a moment old (a search that misses the cache, GET /reservations/{id}) go to the replica. For five
+seconds after a client books or cancels, the cookie hotel-wrote-at sends that client's reads to the
+primary, so a guest always sees her own change. Every read says which database answered in the
+Hotel-Read-From header. docs/adr-006-read-replica.md records the decision.
 
 Start Docker Desktop first. Then, once (internet needed the first time):
 
@@ -14,10 +15,10 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Start PostgreSQL and Redis, run the checks, the demo and the race, then start the API:
+Start the primary, the replica and Redis, run the checks, the demo and the race, then start the API:
 
 ```text
-docker compose up -d
+docker compose up -d --wait
 python -m unittest -v
 lint-imports
 python main.py --demo
@@ -29,64 +30,65 @@ The checks print:
 
 ```text
 python -m unittest
-Ran 23 tests
+Ran 27 tests
 OK
 
 lint-imports
 Contracts: 3 kept, 0 broken.
 ```
 
-In a second terminal, send the same booking twice with the same key:
+Check the replica is streaming:
 
 ```text
-curl.exe -i -X POST http://localhost:5080/reservations -H "Content-Type: application/json" -H "Idempotency-Key: k-7f3a" --data-binary "@requests/maya-r7.json"
-curl.exe -i -X POST http://localhost:5080/reservations -H "Content-Type: application/json" -H "Idempotency-Key: k-7f3a" --data-binary "@requests/maya-r7.json"
+docker compose exec db psql -U hotel -d hotel -c "SELECT client_addr, state, sync_state FROM pg_stat_replication;"
+ client_addr |   state   | sync_state
+-------------+-----------+------------
+ 172.21.0.4  | streaming | async
+(1 row)
+
+docker compose exec replica psql -U hotel -d hotel -c "SELECT pg_is_in_recovery();"
+ pg_is_in_recovery
+-------------------
+ t
+(1 row)
+
+docker compose exec replica psql -U hotel -d hotel -c "INSERT INTO rooms VALUES ('R9', 'Suite');"
+ERROR:  cannot execute INSERT in a read-only transaction
 ```
 
-The request:
+Pause the replica, then book and read, with and without the cookie:
 
 ```text
-POST /reservations
-Idempotency-Key: k-7f3a
-Content-Type: application/json
+docker compose exec replica psql -U hotel -d hotel -c "SELECT pg_wal_replay_pause();"
 
-{"guestName":"Maya","guestEmail":"maya@example.com","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14"}
-```
-
-The first answer, and the retry's:
-
-```text
+curl.exe -i -c docs/cookies.txt -X POST http://localhost:5080/reservations -H "Content-Type: application/json" --data "@docs/requests/maya-r8.json"
 HTTP/1.1 201 Created
-Content-Type: application/json
+Set-Cookie: hotel-wrote-at=1795759499758; max-age=5; path=/; samesite=lax; httponly
 
-{"id":"R101","status":"Confirmed","notificationFailed":false}
+{"id":"R102","status":"Confirmed","notificationFailed":false}
 
-HTTP/1.1 201 Created
-Content-Type: application/json
+# Maya's refresh: curl sends the cookie back, as her browser would
+curl.exe -i -b docs/cookies.txt http://localhost:5080/reservations/R102
+HTTP/1.1 200 OK
+Hotel-Read-From: primary
 
-{"id":"R101","status":"Confirmed","notificationFailed":false}
+{"id":"R102","room":"R8","checkIn":"2026-11-12","checkOut":"2026-11-14","status":"Confirmed"}
 
-# The same answer, byte for byte. One reservation exists.
+# Anybody else - or Maya on her laptop: no cookie
+curl.exe -i http://localhost:5080/reservations/R102
+HTTP/1.1 404 Not Found
+Hotel-Read-From: replica
+
+{"title":"NotFound","status":404,"detail":"There is no reservation R102."}
+
+# Maya again, six seconds later: the cookie has expired
+curl.exe -i -b docs/cookies.txt http://localhost:5080/reservations/R102
+HTTP/1.1 404 Not Found
+Hotel-Read-From: replica
+
+docker compose exec replica psql -U hotel -d hotel -c "SELECT pg_wal_replay_resume();"
 ```
 
-The same key on a different room answers 422:
-
-```text
-curl.exe -i -X POST http://localhost:5080/reservations -H "Content-Type: application/json" -H "Idempotency-Key: k-7f3a" --data-binary "@requests/maya-r8.json"
-```
-
-with:
-
-```text
-HTTP/1.1 422 Unprocessable Content
-Content-Type: application/problem+json
-
-{"title":"IdempotencyKeyReused","status":422,
- "detail":"This key was used for a different request."}
-```
-
-A request without the header behaves exactly as in P10, so older clients keep working.
-
-If port 5432 or 6379 is already taken on your laptop, change "5432:5432" or "6379:6379" in
-docker-compose.yml to "15432:5432" or "16379:6379" and set HOTEL_DB_PORT=15432 or
-HOTEL_REDIS_PORT=16379 before starting the app.
+If port 5432, 5433 or 6379 is already taken on your laptop, change "5432:5432", "5433:5432" or
+"6379:6379" in docker-compose.yml to "15432:5432", "15433:5432" or "16379:6379" and set
+HOTEL_DB_PORT=15432, HOTEL_REPLICA_PORT=15433 or HOTEL_REDIS_PORT=16379 before starting the app.
