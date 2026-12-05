@@ -1,13 +1,10 @@
-# P10 · Hotel booking: confirmations sent from a bounded queue (Python)
+# P11 · Hotel booking: a booking that is safe to retry (Python)
 
-Extract the ZIP and open a terminal in the extracted folder. The project is the finished P10 app:
-the P09 app with the confirmation email taken out of the request and put on a bounded queue drained
-by a background worker. A booking now answers in milliseconds even when the mail server takes a
-second, and when the queue is full a confirmation is refused and counted rather than waited for.
-
-`docs/queue-trace.md` has the measurements and what the design still loses;
-`docs/adr-004-notification-concurrency.md` records the concurrency model and the five that were
-rejected.
+Extract the ZIP and open a terminal in the extracted folder. The project is the finished P11 app:
+the P10 app with `POST /reservations` made safe to retry. A client sends an `Idempotency-Key`
+header; the server claims the key in the same transaction as the booking, answers a repeat with the
+booking it already made, and answers the same key on a different request with 422.
+`docs/adr-005-idempotent-booking.md` records the decision, what it costs and what it does not cover.
 
 Start Docker Desktop first. Then, once (internet needed the first time):
 
@@ -17,8 +14,7 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Start PostgreSQL and Redis, run the checks, the demo and the race, then start the API with a
-deliberately slow confirmation sender and send it a burst from a second terminal:
+Start PostgreSQL and Redis, run the checks, the demo and the race, then start the API:
 
 ```text
 docker compose up -d
@@ -26,78 +22,70 @@ python -m unittest -v
 lint-imports
 python main.py --demo
 python main.py --race
-$env:HOTEL_EMAIL_SECONDS = "1"; python main.py            # the API on http://localhost:5080
-python tools/burst.py            # in a second terminal
+python main.py            # the API on http://localhost:5080
 ```
 
 The checks print:
 
 ```text
 python -m unittest
-Ran 19 tests
+Ran 23 tests
 OK
 
 lint-imports
 Contracts: 3 kept, 0 broken.
 ```
 
-With `HOTEL_EMAIL_SECONDS=1` and the default queue of 10, a burst of 30 bookings gives:
+In a second terminal, send the same booking twice with the same key:
 
 ```text
-Sending 30 bookings, one after another...
-
-Accepted: 30
-Rejected: 0
-Slowest booking: 47 ms
-Total: 0.1 s
-
-GET /stats
-{"notificationsAccepted":11,"notificationsRejected":19,"notificationsCompleted":0,"notificationsQueued":10}
-
-Read the two lines together. Every booking was accepted - all 30 guests have their rooms - and
-19 confirmation emails were refused on purpose, because the queue was full. The booking and the
-email now succeed and fail separately, which is the whole point.
+curl.exe -i -X POST http://localhost:5080/reservations -H "Content-Type: application/json" -H "Idempotency-Key: k-7f3a" --data-binary "@requests/maya-r7.json"
+curl.exe -i -X POST http://localhost:5080/reservations -H "Content-Type: application/json" -H "Idempotency-Key: k-7f3a" --data-binary "@requests/maya-r7.json"
 ```
 
-and once the worker has caught up:
+The request:
 
 ```text
-GET /stats, eleven seconds later
-{"notificationsAccepted":11,"notificationsRejected":19,"notificationsCompleted":11,"notificationsQueued":0}
+POST /reservations
+Idempotency-Key: k-7f3a
+Content-Type: application/json
 
-accepted 11 = completed 11 + queued 0. Everything the queue took, it finished.
+{"guestName":"Maya","guestEmail":"maya@example.com","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14"}
 ```
 
-The exact split depends on how fast the burst arrives compared with the worker.
-Over HTTP the burst takes about 0.1 s, long enough for the worker to take one job and free a slot,
-so it is 11 and 19. Driven in-process, the burst is over in under a millisecond and the worker has
-not moved, so it is 10 and 20. Do not memorise either number. Three things are always true:
-
-  1. queued never goes above the bound. That is what "bounded" means.
-  2. every booking succeeds. A refused email is not a refused room.
-  3. accepted = completed + queued + whatever is in flight. A worker part-way through sending a
-     job has taken it off the queue and not finished it, so at most one job per worker sits in
-     neither number. Once nothing is in flight the two sides balance exactly, and if they still
-     do not, work was lost.
-
-Stopping the app politely drains the queue first:
+The first answer, and the retry's:
 
 ```text
-Stopping the app with 10 confirmations accepted and 3 sent so far...
+HTTP/1.1 201 Created
+Content-Type: application/json
 
-Draining the notification queue: 7 to go
-Notification worker stopped.
+{"id":"R101","status":"Confirmed","notificationFailed":false}
 
-accepted=10  completed=10  queued=0
-Nobody was owed an email.
+HTTP/1.1 201 Created
+Content-Type: application/json
+
+{"id":"R101","status":"Confirmed","notificationFailed":false}
+
+# The same answer, byte for byte. One reservation exists.
 ```
 
-The queue is in memory. A clean shutdown loses nothing; a killed process loses whatever was queued,
-and nothing records it. The durable answer is a transactional outbox, which P17 builds - the last
-section of `docs/queue-trace.md` says so plainly.
+The same key on a different room answers 422:
 
-`HOTEL_QUEUE_CAPACITY` and `HOTEL_WORKERS` change the bound and the worker count; the bound
-decides what is accepted and the workers decide how fast it is finished.
+```text
+curl.exe -i -X POST http://localhost:5080/reservations -H "Content-Type: application/json" -H "Idempotency-Key: k-7f3a" --data-binary "@requests/maya-r8.json"
+```
+
+with:
+
+```text
+HTTP/1.1 422 Unprocessable Content
+Content-Type: application/problem+json
+
+{"title":"IdempotencyKeyReused","status":422,
+ "detail":"This key was used for a different request."}
+```
+
+A request without the header behaves exactly as in P10, so older clients keep working.
 
 If port 5432 or 6379 is already taken on your laptop, change "5432:5432" or "6379:6379" in
 docker-compose.yml to "15432:5432" or "16379:6379" and set HOTEL_DB_PORT=15432 or
