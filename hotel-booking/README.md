@@ -1,9 +1,10 @@
-# P07 · Hotel booking: an HTTP API with PostgreSQL (Python)
+# P08 · Hotel booking: the free-room search cached in Redis (Python)
 
-Extract the ZIP and open a terminal in the extracted folder. The project is the finished P07
-app: the P06 modules behind an HTTP API on http://localhost:5080, with the reservations in
-PostgreSQL. docs/openapi.yaml is the contract; docs/api-check.md has the seven requests and
-their answers.
+Extract the ZIP and open a terminal in the extracted folder. The project is the finished P08
+app: the P07 API on http://localhost:5080 with GET /stats, a Redis cache for the free-room
+search (cache-aside, TTL 30 seconds, a version raised by every booking and cancel) and a
+measurement tool. docs/cache-experiment.md and docs/adr-002-cache-availability.md record the
+measurements and the decision.
 
 Start Docker Desktop first. Then, once (internet needed the first time):
 
@@ -13,7 +14,8 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Start PostgreSQL, run the checks, the demo and the race, then start the API:
+Start PostgreSQL and Redis, run the checks, the demo and the race, start the API, and measure
+from a second terminal:
 
 ```text
 docker compose up -d
@@ -22,20 +24,27 @@ lint-imports
 python main.py --demo
 python main.py --race
 python main.py            # the API on http://localhost:5080
+python tools/measure.py            # in a second terminal
 ```
 
 The checks print:
 
 ```text
 python -m unittest
-Ran 12 tests
+Ran 14 tests
 OK
 
 lint-imports
 Contracts: 3 kept, 0 broken.
 ```
 
-With the API running, the seven requests of docs/api-check.md answer (status, then body):
+From an empty cache (docker compose exec cache redis-cli FLUSHALL) the measurement tool's last line is:
+
+```text
+GET /stats difference: {"searches":1000,"databaseQueries":2,"cacheHits":999,"cacheMisses":1}
+```
+
+On an empty database, a search, Maya's booking, a second search and Omar's booking answer:
 
 ```text
 GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14
@@ -44,21 +53,13 @@ GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14
 POST /reservations   {"guestName":"Maya","guestEmail":"maya@example.com","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14"}
 201 {"id":"R101","status":"Confirmed","notificationFailed":false}
 
-POST /reservations   {"guestName":"Omar","guestEmail":"omar@example.com","room":"R7","checkIn":"2026-11-13","checkOut":"2026-11-15"}
-409 {"title":"Unavailable","status":409,"detail":"The room is booked for at least one night of this stay."}
-
-POST /reservations   {"guestName":"Omar","guestEmail":"omar@example.com","room":"R8","checkIn":"2026-11-15","checkOut":"2026-11-15"}
-400 {"title":"InvalidDates","status":400,"detail":"checkOut must be after checkIn."}
-
 GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14
 200 {"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R8","type":"Deluxe"}],"next":null}
 
-DELETE /reservations/R101
-204
-
-DELETE /reservations/R101
-404 {"title":"NotFound","status":404,"detail":"There is no confirmed reservation R101."}
+POST /reservations   {"guestName":"Omar","guestEmail":"omar@example.com","room":"R7","checkIn":"2026-11-13","checkOut":"2026-11-15"}
+409 {"title":"Unavailable","status":409,"detail":"The room is booked for at least one night of this stay."}
 ```
 
-If port 5432 is already taken on your laptop, change "5432:5432" in docker-compose.yml to
-"15432:5432" and set HOTEL_DB_PORT=15432 before starting the app.
+If port 5432 or 6379 is already taken on your laptop, change "5432:5432" or "6379:6379" in
+docker-compose.yml to "15432:5432" or "16379:6379" and set HOTEL_DB_PORT=15432 or
+HOTEL_REDIS_PORT=16379 before starting the app.
