@@ -1,10 +1,13 @@
-# P08 · Hotel booking: the free-room search cached in Redis (Python)
+# P09 · Hotel booking: the booking rule enforced by PostgreSQL (Python)
 
-Extract the ZIP and open a terminal in the extracted folder. The project is the finished P08
-app: the P07 API on http://localhost:5080 with GET /stats, a Redis cache for the free-room
-search (cache-aside, TTL 30 seconds, a version raised by every booking and cancel) and a
-measurement tool. docs/cache-experiment.md and docs/adr-002-cache-availability.md record the
-measurements and the decision.
+Extract the ZIP and open a terminal in the extracted folder. The project is the finished P09
+app: the P08 app with the double booking repaired. A room can no longer have two Confirmed
+reservations covering the same night, and the rule is enforced by the `reservations_no_overlap`
+exclusion constraint in the database rather than by any one copy of the application, so it holds
+however many instances are running.
+
+docs/interleaving.md has the trace of the race and what each of the four repairs cost;
+docs/adr-003-booking-concurrency.md records the decision and the three rejected alternatives.
 
 Start Docker Desktop first. Then, once (internet needed the first time):
 
@@ -14,8 +17,8 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Start PostgreSQL and Redis, run the checks, the demo and the race, start the API, and measure
-from a second terminal:
+Start PostgreSQL and Redis, run the checks, the demo and the race, then start the API and send
+the race tool at it from a second terminal:
 
 ```text
 docker compose up -d
@@ -23,42 +26,60 @@ python -m unittest -v
 lint-imports
 python main.py --demo
 python main.py --race
-python main.py            # the API on http://localhost:5080
-python tools/measure.py            # in a second terminal
+$env:HOTEL_SLOW_STEP = "1"; python main.py            # the API on http://localhost:5080
+python tools/race_http.py            # in a second terminal
 ```
 
 The checks print:
 
 ```text
 python -m unittest
-Ran 14 tests
+Ran 16 tests
 OK
 
 lint-imports
 Contracts: 3 kept, 0 broken.
 ```
 
-From an empty cache (docker compose exec cache redis-cli FLUSHALL) the measurement tool's last line is:
+`--race` now ends with "Only one guest has R7." rather than "Double booking!": the list store
+keeps the same no-overlap promise the constraint keeps.
+
+Started with `HOTEL_SLOW_STEP=1`, the race tool sends two bookings for one room at the same
+moment and gets:
 
 ```text
-GET /stats difference: {"searches":1000,"databaseQueries":2,"cacheHits":999,"cacheMisses":1}
+Two bookings for R7, 2026-11-12 to 2026-11-14, sent at the same moment.
+
+Maya -> 201 Created   {"id":"R101","status":"Confirmed","notificationFailed":false}
+Omar -> 409 Conflict  {"title":"Unavailable","status":409,"detail":"The room is booked for at least one night of this stay."}
+
+Confirmed reservations for R7 on 12-14 Nov: 1
+CORRECT: one booking was accepted and one was refused.
 ```
 
-On an empty database, a search, Maya's booking, a second search and Omar's booking answer:
+The rule cannot be bypassed by anything, including a statement typed straight into psql:
 
 ```text
-GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14
-200 {"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R7","type":"Standard"},{"number":"R8","type":"Deluxe"}],"next":null}
-
-POST /reservations   {"guestName":"Maya","guestEmail":"maya@example.com","room":"R7","checkIn":"2026-11-12","checkOut":"2026-11-14"}
-201 {"id":"R101","status":"Confirmed","notificationFailed":false}
-
-GET /rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14
-200 {"checkIn":"2026-11-12","checkOut":"2026-11-14","rooms":[{"number":"R8","type":"Deluxe"}],"next":null}
-
-POST /reservations   {"guestName":"Omar","guestEmail":"omar@example.com","room":"R7","checkIn":"2026-11-13","checkOut":"2026-11-15"}
-409 {"title":"Unavailable","status":409,"detail":"The room is booked for at least one night of this stay."}
+ERROR:  conflicting key value violates exclusion constraint "reservations_no_overlap"
+DETAIL:  Key (room, daterange(check_in, check_out, '[)'::text))=(R7, [2026-11-13,2026-11-15)) conflicts with existing key (room, daterange(check_in, check_out, '[)'::text))=(R7, [2026-11-12,2026-11-14)).
 ```
+
+`db/init.sql` creates the constraint when the database is created. To add it to a database that
+already exists, and that has no overlapping Confirmed rows left in it:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+ALTER TABLE reservations
+    ADD CONSTRAINT reservations_no_overlap
+    EXCLUDE USING gist (
+        room WITH =,
+        daterange(check_in, check_out, '[)') WITH &&
+    ) WHERE (status = 'Confirmed');
+```
+
+`HOTEL_PORT` starts a second instance on another port, against the same database, which is how
+the practice shows that a lock inside one process cannot protect the rule and the constraint can.
 
 If port 5432 or 6379 is already taken on your laptop, change "5432:5432" or "6379:6379" in
 docker-compose.yml to "15432:5432" or "16379:6379" and set HOTEL_DB_PORT=15432 or
