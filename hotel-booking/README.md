@@ -1,18 +1,43 @@
-# P04 · Hotel booking after the refactoring (Python)
+# P06 · Hotel booking as a modular monolith (Python)
 
-Extract the ZIP and open a terminal in the extracted folder. The project is the finished
-P04 app: the booking rules sit behind two interfaces, and Python runs its 8 tests.
+Extract the ZIP and open a terminal in the extracted folder. The project is the finished P06
+app: the P04 code sorted into four modules (rooms, reservations, payments, notifications),
+each with a public contract and internal code, and three architecture checks that keep the
+borders between them.
+
+Install once (internet needed the first time):
+
+```text
+python -m venv .venv
+.venv\Scripts\activate          # macOS/Linux: source .venv/bin/activate
+python -m pip install import-linter
+```
+
+Run the checks, the demo and the race:
 
 ```text
 python -m unittest -v
+lint-imports
 python main.py
 python main.py --race
 ```
 
-Step2/ holds the Step 2 tests, written against the P03 program, for anyone who missed that
-step. They describe what P03 did, and they still pass after the refactoring.
+The checks print:
 
-The demo prints exactly the same lines as P03:
+```text
+python -m unittest
+Ran 8 tests
+OK
+
+lint-imports
+Reservations uses only the public contracts of other modules KEPT
+Rooms does not depend on any other module KEPT
+Payments and Notifications do not depend on Reservations KEPT
+
+Contracts: 3 kept, 0 broken.
+```
+
+The demo prints exactly the same lines as P04:
 
 ```text
 Free rooms 12-14 Nov: R7, R8
@@ -26,7 +51,7 @@ Free rooms 12-14 Nov: R7, R8
 Confirmation emails sent: 2
 ```
 
-The race demo still double-books R7, because refactoring changes the structure, not the behaviour:
+The race demo still double-books R7: moving code into modules does not change what it does (P09 fixes it):
 
 ```text
 Maya and Omar both book R7 for 12-14 Nov at the same moment...
@@ -36,4 +61,4 @@ Confirmed reservations for R7 on 12-14 Nov: 2
 Double booking! Both requests checked before either one saved.
 ```
 
-All 8 tests pass.
+docs/adr-001-modular-monolith.md records why the app is one program with four modules.
