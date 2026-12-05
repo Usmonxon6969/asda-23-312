@@ -1,16 +1,18 @@
-# P03 · Hotel booking, first version (Python)
+# P04 · Hotel booking after the refactoring (Python)
 
-Extract the ZIP and open a terminal in the extracted folder.
-
-Python: install Python 3.10 or newer. Everything is in one hotel_booking.py file; no packages are needed.
+Extract the ZIP and open a terminal in the extracted folder. The project is the finished
+P04 app: the booking rules sit behind two interfaces, and Python runs its 8 tests.
 
 ```text
-python --version
-python hotel_booking.py
-python hotel_booking.py --race
+python -m unittest -v
+python main.py
+python main.py --race
 ```
 
-The normal demo prints:
+Step2/ holds the Step 2 tests, written against the P03 program, for anyone who missed that
+step. They describe what P03 did, and they still pass after the refactoring.
+
+The demo prints exactly the same lines as P03:
 
 ```text
 Free rooms 12-14 Nov: R7, R8
@@ -24,7 +26,7 @@ Free rooms 12-14 Nov: R7, R8
 Confirmation emails sent: 2
 ```
 
-The race demo prints:
+The race demo still double-books R7, because refactoring changes the structure, not the behaviour:
 
 ```text
 Maya and Omar both book R7 for 12-14 Nov at the same moment...
@@ -34,4 +36,4 @@ Confirmed reservations for R7 on 12-14 Nov: 2
 Double booking! Both requests checked before either one saved.
 ```
 
-Reservations are kept in memory, so restarting clears them. The race demo shows the double booking that later practices fix.
+All 8 tests pass.
