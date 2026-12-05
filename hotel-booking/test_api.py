@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Callable
 
 from fastapi.testclient import TestClient
@@ -22,6 +23,7 @@ from hotel_booking.api_retry import with_backoff
 from hotel_booking.notifications import Confirmation
 from hotel_booking.notifications.internal import EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.api_cache import AvailabilityCache
+from hotel_booking.payments.internal import STARTING_BALANCES, InMemoryPaymentService
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
 from hotel_booking.reservations.internal import InMemoryIdempotencyStore, InMemoryReservationStore
 from hotel_booking.rooms import Room
@@ -58,28 +60,30 @@ class SilentNotificationSender:
 
 
 def new_app(slow_step_seconds: float = 0, replica_is_behind: bool = False,
-            clock: Callable[[], datetime] | None = None):
+            clock: Callable[[], datetime] | None = None, payments: InMemoryPaymentService | None = None):
     """One app over one list store, so a test can look at the store afterwards.
 
     P12: replica_is_behind gives the app a replica that never receives a write - a replica whose
     replay is paused, as Step 3 pauses the real one. Otherwise the replica is the primary's own
     store: a replica that is never behind, which is what every test before P12 assumes.
+    P12b: payments holds the guests' accounts; pass your own to look at them afterwards.
     """
     store = InMemoryReservationStore()
     replica = InMemoryReservationStore() if replica_is_behind else store
     keys = InMemoryIdempotencyStore()  # one store for the whole test, as one table serves a whole run
+    accounts = payments or InMemoryPaymentService(STARTING_BALANCES)
     stats = Stats()
     rooms = [R7, R8]
 
     def unit_of_work(work):
         # A list in memory has nothing to save at the end of a request, and nothing to roll back.
-        return work(BookingService(rooms, CountingReservationStore(store, stats), SilentNotificationSender(),
+        return work(BookingService(rooms, CountingReservationStore(store, stats), accounts, SilentNotificationSender(),
                                    slow_step_seconds=slow_step_seconds), keys)
 
     def reads(wanted, work):
         # A list in memory always answers, so the database asked for is the one that answered.
         source = store if wanted == ReadFrom.PRIMARY else replica
-        return ReadAnswer(work(BookingService(rooms, CountingReservationStore(source, stats),
+        return ReadAnswer(work(BookingService(rooms, CountingReservationStore(source, stats), accounts,
                                               SilentNotificationSender())), wanted)
 
     own_writes = ReadYourWrites(clock or (lambda: datetime.now(timezone.utc)), timedelta(seconds=5))
@@ -382,6 +386,35 @@ class ReadReplicaTests(unittest.TestCase):
 
         clock.now += timedelta(seconds=0.2)  # 5.1 s after the booking: the window has ended
         self.assertEqual("replica", answered_by(read(client, "/reservations/R101", after=booked)))
+
+
+# ---------------------------------------------------------------- P12b: a deposit with every booking
+
+class DepositTests(unittest.TestCase):
+    """P12b: a booking takes 120 EUR a night from the guest's account, or is not made."""
+
+    def test_a_booking_takes_the_deposit(self) -> None:
+        payments = InMemoryPaymentService(STARTING_BALANCES)
+        client = TestClient(new_app(payments=payments)[0])
+
+        booked = client.post("/reservations", json=MAYA)  # R7, 12-14 November: two nights
+
+        self.assertEqual(201, booked.status_code)
+        self.assertEqual({"R101": Decimal(240)}, payments.taken)
+        self.assertEqual(Decimal(260), payments.balances["maya@example.com"], "500 - 240")
+
+    def test_a_declined_deposit_books_nothing(self) -> None:
+        payments = InMemoryPaymentService(STARTING_BALANCES)
+        app, store = new_app(payments=payments)
+        client = TestClient(app)
+
+        # Ali has 100 EUR in his account; two nights cost 240.
+        refused = client.post("/reservations", json=dict(MAYA, guestName="Ali", guestEmail="ali@example.com"))
+
+        self.assertEqual(402, refused.status_code)
+        self.assertEqual("DepositDeclined", refused.json()["title"])
+        self.assertEqual(0, store.count(), "no booking was saved")
+        self.assertEqual(Decimal(100), payments.balances["ali@example.com"], "and no money was taken")
 
 
 if __name__ == "__main__":
